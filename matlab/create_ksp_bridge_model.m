@@ -3,11 +3,11 @@ function create_ksp_bridge_model()
 %   Creates: UDP Receive (port 5556) -> MATLAB Function (unpack) -> Bus Selector
 %            Constant/Inputs -> MATLAB Function (pack) -> UDP Send (port 5557)
 %            Telemetry Dashboard subsystem with grouped scopes
-%            Nav Ball display (graphical attitude indicator via NavBallDisplay.m)
+%            Aerospace Blockset flight instruments (attitude, heading, climb rate)
 %            Numeric displays for altitude, apoapsis, periapsis
 %
 %   Requires: Instrument Control Toolbox (for UDP blocks)
-%             NavBallDisplay.m must be on the MATLAB path
+%             Aerospace Blockset (for flight instrument displays)
 
 modelName = 'KSP_GNC_Bridge';
 
@@ -37,6 +37,7 @@ udpRxPath = [modelName '/UDP_Receive_Telemetry'];
 add_block('instrumentlib/UDP Receive', udpRxPath);
 set_param(udpRxPath, 'Position', [50 100 200 160]);
 set_param(udpRxPath, ...
+    'LocalAddress',         '0.0.0.0', ...
     'LocalPort',            '5556', ...
     'DataSize',             '[240 1]', ...
     'DataType',             'uint8', ...
@@ -185,11 +186,64 @@ set_param(busSelPath, 'OutputSignals', busSignals);
 %  TELEMETRY DASHBOARD — Scopes, Displays, and Nav Ball
 % =====================================================================
 
-% ── Nav Ball (MATLAB System block using NavBallDisplay) ──
-navBallPath = [modelName '/Nav_Ball'];
-add_block('simulink/User-Defined Functions/MATLAB System', navBallPath);
-set_param(navBallPath, 'Position', [700 55 820 115]);
-set_param(navBallPath, 'System', 'NavBallDisplay');
+% ── Flight Instruments (Aerospace Blockset) ──
+% Load the Aerospace Blockset flight instruments library
+try
+    load_system('aerolibhmi');
+    fprintf('  Loaded Aerospace Blockset flight instruments library.\n');
+catch
+    warning('create_ksp_bridge_model:noAero', ...
+        ['Aerospace Blockset flight instruments library (aerolibhmi) not found.\n' ...
+         'Install Aerospace Blockset via Add-On Explorer.\n' ...
+         'Skipping flight instrument blocks.']);
+end
+hasAeroLib = bdIsLoaded('aerolibhmi');
+
+if hasAeroLib
+    % --- Attitude Indicator (Artificial Horizon) ---
+    ahPath = [modelName '/Attitude_Indicator'];
+    add_block('aerolibhmi/Artificial Horizon', ahPath);
+    set_param(ahPath, 'Position', [820 40 920 130]);
+
+    % Deg-to-Rad gain blocks (Aerospace instruments expect radians)
+    pitchGainPath = [modelName '/Pitch_deg2rad'];
+    add_block('simulink/Math Operations/Gain', pitchGainPath);
+    set_param(pitchGainPath, 'Gain', 'pi/180');
+    set_param(pitchGainPath, 'Position', [700 55 740 75]);
+
+    rollGainPath = [modelName '/Roll_deg2rad'];
+    add_block('simulink/Math Operations/Gain', rollGainPath);
+    set_param(rollGainPath, 'Gain', 'pi/180');
+    set_param(rollGainPath, 'Position', [700 95 740 115]);
+
+    fprintf('  Added Attitude Indicator (Artificial Horizon).\n');
+
+    % --- Heading Indicator ---
+    hiMatch = find_system('aerolibhmi', 'SearchDepth', 2, ...
+        'RegExp', 'on', 'Name', '(?i)heading');
+    hasAeroHI = ~isempty(hiMatch);
+    if hasAeroHI
+        hiPath = [modelName '/Heading_Indicator'];
+        add_block(hiMatch{1}, hiPath);
+        set_param(hiPath, 'Position', [820 150 920 240]);
+        fprintf('  Added Heading Indicator.\n');
+    end
+
+    % --- Climb Rate Indicator ---
+    crMatch = find_system('aerolibhmi', 'SearchDepth', 2, ...
+        'RegExp', 'on', 'Name', '(?i)climb');
+    hasAeroCR = ~isempty(crMatch);
+    if hasAeroCR
+        crPath = [modelName '/ClimbRate_Indicator'];
+        add_block(crMatch{1}, crPath);
+        set_param(crPath, 'Position', [960 40 1060 130]);
+        fprintf('  Added Climb Rate Indicator.\n');
+    end
+else
+    hasAeroHI = false;
+    hasAeroCR = false;
+end
+hasAeroAH = hasAeroLib;
 
 % ── Numeric Display blocks ──
 dispNames = {'Altitude_Display', 'Apoapsis_Display', 'Periapsis_Display'};
@@ -310,8 +364,14 @@ add_line(modelName, 'Unpack_Telemetry/1', 'Telemetry_Select/1');
 for i = 1:4
     add_line(modelName, [inputs{i} '/1'], ['Pack_Command/' num2str(i)]);
 end
-% Pack -> UDP Send
-add_line(modelName, 'Pack_Command/1', 'UDP_Send_Commands/1');
+% Pack output -> Terminator (NOT connected to UDP Send by default)
+% This prevents the model from overriding manual KSP controls.
+% To enable command sending, delete the Terminator and connect
+% Pack_Command/1 to UDP_Send_Commands/1.
+termPath = [modelName '/Cmd_Terminator'];
+add_block('simulink/Sinks/Terminator', termPath);
+set_param(termPath, 'Position', [530 270 550 290]);
+add_line(modelName, 'Pack_Command/1', 'Cmd_Terminator/1');
 
 % Bus Selector output ports (order matches busSignals):
 %  1=altitude, 2=surface_speed, 3=vertical_speed,
@@ -320,10 +380,21 @@ add_line(modelName, 'Pack_Command/1', 'UDP_Send_Commands/1');
 %  8=apoapsis, 9=periapsis, 10=time_to_apo,
 %  11=orbital_speed
 
-% Nav Ball: pitch(5), roll(6), heading(4)
-add_line(modelName, 'Telemetry_Select/5', 'Nav_Ball/1');     % pitch
-add_line(modelName, 'Telemetry_Select/6', 'Nav_Ball/2');     % roll
-add_line(modelName, 'Telemetry_Select/4', 'Nav_Ball/3');     % heading
+% Flight Instruments: placed but NOT auto-wired.
+% Wire these manually in the model:
+%   Telemetry_Select/5 -> Pitch_deg2rad -> Attitude_Indicator (pitch, rad)
+%   Telemetry_Select/6 -> Roll_deg2rad  -> Attitude_Indicator (roll, rad)
+%   Telemetry_Select/4 -> Heading_Indicator
+%   Telemetry_Select/3 -> ClimbRate_Indicator (vertical_speed)
+if hasAeroAH
+    fprintf('  NOTE: Attitude Indicator placed but not wired. Connect Pitch_deg2rad and Roll_deg2rad manually.\n');
+end
+if hasAeroHI
+    fprintf('  NOTE: Heading Indicator placed but not wired. Connect Telemetry_Select/4 manually.\n');
+end
+if hasAeroCR
+    fprintf('  NOTE: Climb Rate Indicator placed but not wired. Connect Telemetry_Select/3 manually.\n');
+end
 
 % Numeric displays: altitude(1), apoapsis(8), periapsis(9)
 add_line(modelName, 'Telemetry_Select/1', 'Altitude_Display/1');
@@ -363,11 +434,13 @@ fprintf('  UDP Receive: port 5556, 240 bytes uint8, Ts = 0.02 s\n');
 fprintf('  UDP Send:    port 5557, 40 bytes uint8, to 127.0.0.1\n');
 fprintf('  Solver:      Fixed-step discrete, 0.02 s (50 Hz)\n');
 fprintf('\n');
-fprintf('  Telemetry Dashboard (new):\n');
-fprintf('    - Nav Ball:           Graphical attitude indicator (pitch/roll/heading)\n');
-fprintf('    - Altitude_Display:   Numeric altitude readout (m)\n');
-fprintf('    - Apoapsis_Display:   Numeric apoapsis readout (m)\n');
-fprintf('    - Periapsis_Display:  Numeric periapsis readout (m)\n');
+fprintf('  Telemetry Dashboard:\n');
+fprintf('    - Attitude Indicator:  Aerospace Blockset artificial horizon (pitch/roll)\n');
+fprintf('    - Heading Indicator:   Aerospace Blockset compass (heading)\n');
+fprintf('    - Climb Rate Indicator: Aerospace Blockset vertical speed\n');
+fprintf('    - Altitude_Display:    Numeric altitude readout (m)\n');
+fprintf('    - Apoapsis_Display:    Numeric apoapsis readout (m)\n');
+fprintf('    - Periapsis_Display:   Numeric periapsis readout (m)\n');
 fprintf('    - Telemetry_Dashboard subsystem contains:\n');
 fprintf('        Altitude_Scope:    altitude + vertical_speed\n');
 fprintf('        Speed_Scope:       surface_speed + orbital_speed\n');
@@ -380,7 +453,10 @@ fprintf('  Next steps:\n');
 fprintf('    1. Press Ctrl+D to compile the model.\n');
 fprintf('    2. Start krpc_bridge_server.py, then run the model.\n');
 fprintf('    3. Open scopes inside Telemetry_Dashboard to view live plots.\n');
-fprintf('    4. The Nav Ball figure opens automatically on simulation start.\n');
+fprintf('    4. Flight instruments open automatically on simulation start.\n');
 fprintf('    5. Replace Constant blocks with your controller outputs.\n');
+fprintf('    6. To enable command sending: delete Cmd_Terminator and wire\n');
+fprintf('       Pack_Command/1 -> UDP_Send_Commands/1.\n');
+fprintf('       (Commands are disabled by default to avoid overriding manual KSP controls.)\n');
 
 end

@@ -32,6 +32,14 @@ classdef NavBallDisplay < matlab.System
     end
 
     % =====================================================================
+    methods (Static, Access = protected)
+        function simMode = getSimulateUsingImpl
+            %getSimulateUsingImpl  Force interpreted execution (no codegen).
+            simMode = 'Interpreted execution';
+        end
+    end
+
+    % =====================================================================
     methods (Access = protected)
     % =====================================================================
 
@@ -46,7 +54,7 @@ classdef NavBallDisplay < matlab.System
                 'MenuBar', 'none', ...
                 'Color', [0.15 0.15 0.15], ...
                 'Position', [100 100 420 460], ...
-                'CloseRequestFcn', @(~,~)set(gcf,'Visible','off'));
+                'CloseRequestFcn', 'set(gcf,''Visible'',''off'')');
             obj.Ax = axes('Parent', obj.Fig, ...
                 'Position', [0.05 0.10 0.90 0.85], ...
                 'Color', [0.15 0.15 0.15], ...
