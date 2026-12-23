@@ -38,13 +38,6 @@ venv/
 .DS_Store
 Thumbs.db
 
-# MATLAB
-*.asv
-*.slxc
-slprj/
-matlab/KSP_GNC_Bridge_backup_*.slx
-
 # Project specific
 logs/
 *.log
-step_response_data_*.mat
